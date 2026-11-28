@@ -23,6 +23,12 @@
  * dropped; when it only moves the base URL, the saved key is dropped and the
  * model name is kept.
  *
+ * Transcription never picks a hosted provider by itself. When `CLIPY_TRANSCRIBE`
+ * is not set and transcription is local or off (saved, or the default), a
+ * `CLIPY_TRANSCRIBE_API_KEY`, or a `CLIPY_TRANSCRIBE_MODEL` that is not a local
+ * model, is a ConfigError naming `CLIPY_TRANSCRIBE` instead of being ignored.
+ * An explicit `CLIPY_TRANSCRIBE=none` or `local` is the user's choice and wins.
+ *
  * Nothing here prints or logs, and error messages never contain a key.
  * Telemetry is always off in this edition.
  */
@@ -193,6 +199,27 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
     draft = sameUrl(envBase, transcriptionBase(draft))
       ? { kind: "openai-compatible", baseUrl: envBase, apiKey: draft.apiKey, model }
       : { kind: "openai-compatible", baseUrl: envBase, model: draft.model };
+  }
+  // With CLIPY_TRANSCRIBE unset, a key or model name never picks a hosted provider (the model
+  // side defaults to OpenRouter): audio only goes where the user says. Dropping it quietly
+  // hides the mistake, so name the env var to set instead.
+  if (!envKind && (draft.kind === "local" || draft.kind === "none")) {
+    const localModel =
+      draft.kind === "local" && envModel !== undefined && (LOCAL_TRANSCRIPTION_MODELS as readonly string[]).includes(envModel);
+    const unused = envKey ? "CLIPY_TRANSCRIBE_API_KEY" : envModel && !localModel ? "CLIPY_TRANSCRIBE_MODEL" : undefined;
+    if (unused) {
+      const hosted = TRANSCRIPTION_KINDS.filter((kind) => kind !== "none" && kind !== "local");
+      const state = `${draft.kind === "none" ? "off" : "local"} (${stored ? "saved in the config file" : "the default"})`;
+      const localModels =
+        unused === "CLIPY_TRANSCRIBE_MODEL" && draft.kind === "local"
+          ? ` Local models are ${LOCAL_TRANSCRIPTION_MODELS.join(", ")}.`
+          : "";
+      throw new ConfigError(
+        `${unused} is set, but transcription is ${state} and CLIPY_TRANSCRIBE is not set, so it would be ignored. ` +
+          `To transcribe with a hosted provider, set CLIPY_TRANSCRIBE to one of ${hosted.join(", ")}; otherwise unset ${unused}.` +
+          `${localModels} (config file: ${path})`,
+      );
+    }
   }
   if (envKey) draft.apiKey = envKey;
   if (envModel) draft.model = envModel;

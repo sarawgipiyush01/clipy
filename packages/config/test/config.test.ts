@@ -239,6 +239,82 @@ describe("transcription presets", () => {
   });
 });
 
+describe("a transcription key or model with no hosted provider named", () => {
+  const secret = "sk-secret-123";
+  const noFile = () => ({ CLIPY_LOCAL_CONFIG: join(dir, "absent.json") });
+  /** The ConfigError, checked to name CLIPY_TRANSCRIBE and never contain the key. */
+  function refused(over: NodeJS.ProcessEnv, unused: string): ConfigError {
+    const error = errorOf(() => loadConfig(over));
+    expect(error.message).toContain(`${unused} is set`);
+    expect(error.message).toMatch(/set CLIPY_TRANSCRIBE to one of openai, groq, openai-compatible, deepgram/);
+    expect(error.message).not.toContain(secret);
+    expect(error.stack ?? "").not.toContain(secret);
+    return error;
+  }
+
+  it("refuses a key alone instead of dropping it, with no file", () => {
+    const error = refused({ ...noFile(), CLIPY_TRANSCRIBE_API_KEY: secret }, "CLIPY_TRANSCRIBE_API_KEY");
+    expect(error.message).toMatch(/transcription is local \(the default\)/);
+  });
+
+  it("refuses a hosted model name alone, naming CLIPY_TRANSCRIBE, with no file", () => {
+    const error = refused({ ...noFile(), CLIPY_TRANSCRIBE_MODEL: "whisper-1" }, "CLIPY_TRANSCRIBE_MODEL");
+    expect(error.message).toMatch(/Local models are english-fast, multilingual/);
+  });
+
+  it("refuses a key or a hosted model name when local is saved", () => {
+    saveConfig({ transcription: { kind: "local" } }, env);
+    const error = refused({ ...env, CLIPY_TRANSCRIBE_API_KEY: secret }, "CLIPY_TRANSCRIBE_API_KEY");
+    expect(error.message).toMatch(/transcription is local \(saved in the config file\)/);
+    expect(error.message).toContain(file);
+    refused({ ...env, CLIPY_TRANSCRIBE_MODEL: "whisper-1" }, "CLIPY_TRANSCRIBE_MODEL");
+    refused({ ...env, CLIPY_TRANSCRIBE_API_KEY: secret, CLIPY_TRANSCRIBE_MODEL: "multilingual" }, "CLIPY_TRANSCRIBE_API_KEY");
+  });
+
+  it("still lets a local model name pick the local model", () => {
+    expect(loadConfig({ ...noFile(), CLIPY_TRANSCRIBE_MODEL: "multilingual" }).transcription).toEqual({
+      kind: "local",
+      model: "multilingual",
+    });
+    saveConfig({ transcription: { kind: "local" } }, env);
+    expect(loadConfig({ ...env, CLIPY_TRANSCRIBE_MODEL: "multilingual" }).transcription).toEqual({
+      kind: "local",
+      model: "multilingual",
+    });
+  });
+
+  it("refuses a key or any model name when none is saved", () => {
+    saveConfig({ transcription: { kind: "none" } }, env);
+    const error = refused({ ...env, CLIPY_TRANSCRIBE_API_KEY: secret }, "CLIPY_TRANSCRIBE_API_KEY");
+    expect(error.message).toMatch(/transcription is off \(saved in the config file\)/);
+    refused({ ...env, CLIPY_TRANSCRIBE_MODEL: "whisper-1" }, "CLIPY_TRANSCRIBE_MODEL");
+    // Even a local model name: none is saved, so it would still be ignored.
+    const local = refused({ ...env, CLIPY_TRANSCRIBE_MODEL: "english-fast" }, "CLIPY_TRANSCRIBE_MODEL");
+    expect(local.message).not.toMatch(/Local models are/);
+  });
+
+  it("keeps an explicit CLIPY_TRANSCRIBE as the user's choice", () => {
+    const both = { CLIPY_TRANSCRIBE_API_KEY: secret, CLIPY_TRANSCRIBE_MODEL: "whisper-1" };
+    expect(loadConfig({ ...noFile(), ...both, CLIPY_TRANSCRIBE: "none" }).transcription).toEqual({ kind: "none" });
+    expect(loadConfig({ ...noFile(), CLIPY_TRANSCRIBE_API_KEY: secret, CLIPY_TRANSCRIBE: "local" }).transcription).toEqual({
+      kind: "local",
+      model: "english-fast",
+    });
+    expect(loadConfig({ ...noFile(), ...both, CLIPY_TRANSCRIBE: "openai" }).transcription).toEqual({
+      kind: "openai-compatible",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: secret,
+      model: "whisper-1",
+    });
+  });
+
+  it("does not stop a base URL from choosing an OpenAI-compatible server", () => {
+    expect(
+      loadConfig({ ...noFile(), CLIPY_TRANSCRIBE_BASE_URL: "http://127.0.0.1:8000/v1", CLIPY_TRANSCRIBE_MODEL: "large-v3" }).transcription,
+    ).toEqual({ kind: "openai-compatible", baseUrl: "http://127.0.0.1:8000/v1", apiKey: "", model: "large-v3" });
+  });
+});
+
 describe("saveConfig", () => {
   it.skipIf(process.platform === "win32")("writes the file with mode 0600", () => {
     saveConfig({ model: { preset: "openrouter", apiKey: "sk-or" } }, env);
